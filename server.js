@@ -202,6 +202,22 @@ async function persistRow(code, row) {
   fs.renameSync(tmp, STORE);
 }
 
+
+function normalizeSettledMembers(e) {
+  const payer = e && e.payerId;
+  const allow = new Set((e && e.shares || []).map((s) => s && s.memberId).filter((id) => id && id !== payer));
+  if (!e || !Array.isArray(e.settledMembers)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of e.settledMembers) {
+    const id = typeof raw === 'string' ? raw : '';
+    if (!id || seen.has(id) || (allow.size && !allow.has(id))) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
 /** Respect client updatedAt for LWW. */
 function saveTrip(code, data, clientUpdatedAt) {
   const c = String(code).toUpperCase();
@@ -213,6 +229,7 @@ function saveTrip(code, data, clientUpdatedAt) {
     data.expenses = data.expenses.map((e) => ({
       ...e,
       settled: !!e.settled,
+      settledMembers: normalizeSettledMembers(e),
       photoIds: Array.isArray(e.photoIds) ? e.photoIds.slice(0, MAX_PHOTOS_PER_EXPENSE) : [],
     }));
   }
@@ -441,7 +458,7 @@ app.put('/api/trips/:code', (req, res) => {
         const photoIds = Array.isArray(e.photoIds)
           ? e.photoIds
           : (prev && Array.isArray(prev.photoIds) ? prev.photoIds : []);
-        return { ...e, settled: !!e.settled, photoIds: photoIds.slice(0, MAX_PHOTOS_PER_EXPENSE) };
+        return { ...e, settled: !!e.settled, settledMembers: normalizeSettledMembers(e), photoIds: photoIds.slice(0, MAX_PHOTOS_PER_EXPENSE) };
       })
     : (existing?.expenses || []);
 
