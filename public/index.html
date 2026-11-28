@@ -27,6 +27,8 @@
   --radius: 16px;
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-t: env(safe-area-inset-top, 0px);
+  --settle-col: 80px;
+  --amt-col: 112px;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Noto Sans TC", "Helvetica Neue", sans-serif;
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -107,15 +109,15 @@ input[readonly]:focus { border-color: var(--line); }
 .expense-list { margin-top: 6px; }
 .expense {
   padding: 10px 4px; display: grid;
-  grid-template-columns: minmax(0, 1fr) max-content auto;
+  grid-template-columns: minmax(0, 1fr) var(--settle-col) var(--amt-col);
   column-gap: 10px; row-gap: 2px;
   align-items: center; border-top: none;
 }
 .expense > .title { grid-column: 1; grid-row: 1; min-width: 0; }
 .expense > .meta { grid-column: 1; grid-row: 2; }
-.expense > .owed-toggle { grid-column: 1; grid-row: 3; justify-self: start; margin-top: 0; }
-.expense > .settled-tog { grid-column: 2; grid-row: 3; justify-self: start; }
-.expense > .exp-side { grid-column: 3; grid-row: 1 / 4; justify-self: end; text-align: right; align-self: start; }
+.expense > .owed-toggle { grid-column: 1; grid-row: 3; justify-self: start; margin-top: 0; max-width: 100%; min-width: 0; }
+.expense > .settled-tog { grid-column: 2; grid-row: 3; justify-self: stretch; width: 100%; min-width: 0; box-sizing: border-box; }
+.expense > .exp-side { grid-column: 3; grid-row: 1 / 4; justify-self: stretch; width: 100%; text-align: right; align-self: start; min-width: 0; }
 .expense > .exp-note, .expense > .thumb-row, .expense > .exp-owed { grid-column: 1 / -1; }
 .expense .exp-note { color: var(--muted); font-size: 0.75rem; margin-top: 2px; }
 .expense + .expense { border-top: 1px solid var(--line); }
@@ -360,14 +362,14 @@ input[readonly]:focus { border-color: var(--line); }
 .owed-toggle.sm { min-height: 28px; padding: 3px 9px; font-size: 0.72rem; border-radius: 8px; margin-top: 4px; }
 .exp-owed { margin-top: 6px; padding: 4px 0 8px; border-radius: 10px; background: #f8fffe; font-size: 0.8rem; color: var(--muted);
   grid-column: 1 / -1; width: 100%; box-sizing: border-box;
-  display: grid; grid-template-columns: minmax(0, 1fr) max-content auto; column-gap: 10px; align-items: center; }
+  display: grid; grid-template-columns: minmax(0, 1fr) var(--settle-col) var(--amt-col); column-gap: 10px; align-items: center; }
 .expense > .exp-owed { display: grid; grid-template-columns: subgrid; }
 .exp-owed-row { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; align-items: center; min-height: 44px; padding: 2px 0; }
 .exp-owed-row + .exp-owed-row { border-top: 1px solid var(--line); }
 .exp-owed-row .nm { color: var(--ink); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .exp-owed-row .am { color: var(--ink); font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; justify-self: end; text-align: right; }
 .exp-owed-row .am.is-paid { color: var(--muted); text-decoration: line-through; font-weight: 600; }
-.exp-owed-row .settled-tog { justify-self: start; }
+.exp-owed-row .settled-tog { justify-self: stretch; width: 100%; min-width: 0; box-sizing: border-box; }
 .exp-owed-row .paid-slot { display: block; min-height: 44px; }
 .exp-owed .split { grid-column: 1 / -1; margin-top: 2px; padding-top: 6px; border-top: 1px solid var(--line); font-size: 0.7rem; color: var(--muted); }
 .expense .conv { color: var(--muted); font-size: 0.72rem; text-align: right; white-space: nowrap; margin-top: 1px; }
