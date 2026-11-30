@@ -384,6 +384,14 @@ input[readonly]:focus { border-color: var(--line); }
 .sum-table td .tag { font-size: 0.68rem; font-weight: 700; margin-right: 4px; }
 .sum-table tfoot td { border-top: 1.5px solid var(--accent); font-weight: 700; background: #f0fdfa; }
 .sum-table td.chk { font-size: 0.78rem; }
+.sum-table tr.xfer-line td { text-align: left; border-top: none; padding-top: 0; padding-bottom: 8px; white-space: normal; }
+.sum-table tr.xfer-line + tr td { border-top: 1px solid var(--line); }
+.sum-table .xfer-detail {
+  font-size: 0.78rem; font-weight: 600; line-height: 1.4;
+  white-space: normal; font-variant-numeric: tabular-nums; color: var(--ink);
+}
+.sum-table .xfer-detail.pos { color: #059669; }
+.sum-table .xfer-detail.neg { color: #dc2626; }
 .settle-card .sentence { font-size: 1.08rem; font-weight: 700; line-height: 1.5; }
 .settle-card .sentence b { color: #b45309; font-size: 1.3rem; }
 .screenshot-area { background: #fff; padding: 8px; border-radius: 12px; }
@@ -1120,6 +1128,42 @@ function transferSentence(tr, home) {
   return `${memberName(tr.from)} 要轉 ${homeMoneyWhole(tr.amount, home)} 給 ${memberName(tr.to)}`;
 }
 
+
+/** Per-family transfer list from the same settleWhole() result the 轉帳 sentences use. */
+function settleBreakdown(trip) {
+  const home = trip.homeCurrency;
+  const transfers = settleWhole(trip);
+  const byId = {};
+  (trip.members || []).forEach(m => { byId[m.id] = { pays: [], recvs: [], paySum: 0, recvSum: 0 }; });
+  transfers.forEach(tr => {
+    if (byId[tr.from]) {
+      byId[tr.from].pays.push({ to: tr.to, amount: tr.amount });
+      byId[tr.from].paySum += tr.amount;
+    }
+    if (byId[tr.to]) {
+      byId[tr.to].recvs.push({ from: tr.from, amount: tr.amount });
+      byId[tr.to].recvSum += tr.amount;
+    }
+  });
+  const textOf = (id) => {
+    const x = byId[id];
+    if (!x) return '';
+    if (x.pays.length) return x.pays.map(p => `給${memberName(p.to)} ${Math.round(p.amount).toLocaleString('zh-TW')}`).join('、');
+    if (x.recvs.length) return `收 ${homeMoneyWhole(x.recvSum, home)}`;
+    return '';
+  };
+  const netOf = (id) => {
+    const x = byId[id] || { paySum: 0, recvSum: 0 };
+    return x.recvSum - x.paySum;
+  };
+  const tot = memberTotals(trip, openExpenses(trip), { settle: true });
+  const allMatch = (trip.members || []).every(m => {
+    const bal = (tot[m.id] || {}).balance || 0;
+    return netOf(m.id) === roundHalfAway(bal);
+  });
+  return { transfers, byId, textOf, netOf, allMatch };
+}
+
 function settleTransfers(bal, home) {
   // positive = should receive, negative = owes
   const debtors = [];
@@ -1336,6 +1380,7 @@ function renderCreated() {
 function renderSummaryTable(t, opts = {}) {
   const home = t.homeCurrency;
   const tot = memberTotals(t, openExpenses(t), { settle: true });
+  const bd = opts.breakdown ? settleBreakdown(t) : null;
   let sp = 0, so = 0;
   const rows = (t.members || []).map(m => {
     const r = tot[m.id] || { paid: 0, owed: 0, balance: 0 };
@@ -1343,21 +1388,26 @@ function renderSummaryTable(t, opts = {}) {
     const b = roundMoney(r.balance, home);
     const cls = b > 0.005 ? 'pos' : b < -0.005 ? 'neg' : '';
     const tag = b > 0.005 ? '應收' : b < -0.005 ? '應付' : '結清';
-    return `<tr>
+    const detail = bd ? bd.textOf(m.id) : '';
+    const main = `<tr>
       <td class="nm">${escapeHtml(m.name)}<span class="hc">${memberHeadcount(m)}人</span></td>
       <td>${fmtNum(r.paid, home)}</td>
       <td>${fmtNum(r.owed, home)}</td>
       <td class="${cls}"><span class="tag">${tag}</span>${fmtNum(Math.abs(r.balance), home)}</td>
     </tr>`;
+    const sub = detail ? `<tr class="xfer-line"><td colspan="4"><div class="xfer-detail ${cls}">${escapeHtml(detail)}</div></td></tr>` : '';
+    return main + sub;
   }).join('');
   const ok = Math.abs(roundMoney(sp - so, home)) < 0.005;
+  const bdNote = bd ? `<p class="muted small" style="margin:6px 0 0">${bd.allMatch ? '✔ 各家轉帳明細加總＝差額' : '✘ 各家轉帳明細加總≠差額'}</p>` : '';
   return `<table class="sum-table">
     <thead><tr><th>成員</th><th>已付</th><th>應分</th><th>差額</th></tr></thead>
     <tbody>${rows}</tbody>
     <tfoot><tr><td>合計</td><td>${fmtNum(sp, home)}</td><td>${fmtNum(so, home)}</td><td class="chk ${ok ? 'pos' : 'neg'}">${ok ? '✔ 相符' : '✘ 不符'}</td></tr></tfoot>
   </table>
   ${opts.note === false ? '' : `<p class="muted small" style="margin:6px 0 0">單位 ${home}。已付＝自己付掉的錢；應分＝該負擔的錢；差額＝已付－應分</p>`}
-  ${settledExcludeNote(t) ? `<p class="muted small" style="margin:6px 0 0">${escapeHtml(settledExcludeNote(t))}</p>` : ''}`;
+  ${settledExcludeNote(t) ? `<p class="muted small" style="margin:6px 0 0">${escapeHtml(settledExcludeNote(t))}</p>` : ''}
+  ${bdNote}`;
 }
 
 function fmtNum(n, cur) {
@@ -1488,6 +1538,7 @@ function renderSettle() {
   const home = t.homeCurrency;
   const tot = memberTotals(t, openExpenses(t), { settle: true });
   const transfers = settleWhole(t);
+  const bd = settleBreakdown(t);
   const exps = t.expenses || [];
   const totalHome = exps.reduce((a, e) => a + homeAmountOf(e, t), 0);
   const exNote = settledExcludeNote(t);
@@ -1502,6 +1553,8 @@ function renderSettle() {
     const r = tot[m.id] || { paid: 0, owed: 0, balance: 0 };
     const tag = r.balance > 0.005 ? '應收' : r.balance < -0.005 ? '應付' : '結清';
     lines.push(`${m.name}（${memberHeadcount(m)}人）：已付 ${fmtNum(r.paid, home)}／應分 ${fmtNum(r.owed, home)}／${tag} ${fmtNum(Math.abs(r.balance), home)}`);
+    const detail = bd.textOf(m.id);
+    if (detail) lines.push(`  ${detail}`);
   });
   lines.push('— 轉帳 —');
   if (!transfers.length) lines.push('已結清，不用轉帳');
@@ -1519,7 +1572,7 @@ function renderSettle() {
     <div class="card">
       <h2 style="margin-top:0">${escapeHtml(t.name)}</h2>
       <p class="muted small" style="margin:-4px 0 8px">共 ${exps.length} 筆 · 合計 ${money(roundMoney(totalHome, home), home)}${t.localCurrency !== home ? ' · 匯率用消費日台銀現金賣出' : ''}</p>
-      ${renderSummaryTable(t)}
+      ${renderSummaryTable(t, { breakdown: true })}
       ${prov ? `<p class="small" style="color:#b45309;margin:8px 0 0">有 ${prov} 筆是「暫定匯率」（記帳時還抓不到當天台銀牌價），到那天打開 app 會自動更新</p>` : ''}
     </div>
     <div class="card">
@@ -1675,20 +1728,23 @@ async function buildXlsx(t) {
 
   // ---- 結算 ----
   const ss = wb.addWorksheet('結算', { views: [{ state: 'frozen', ySplit: 1 }] });
-  ss.addRow(['成員', '人數', '已付合計', '應分合計', '差額（正＝應收，負＝應付）']);
-  [16, 8, 14, 14, 26].forEach((w, i) => { ss.getColumn(i + 1).width = w; });
+  ss.addRow(['成員', '人數', '已付合計', '應分合計', '差額（正＝應收，負＝應付）', '轉帳明細', '明細合計']);
+  [16, 8, 14, 14, 26, 32, 12].forEach((w, i) => { ss.getColumn(i + 1).width = w; });
   ss.getRow(1).eachCell(c => {
     c.font = { bold: true, color: { argb: 'FFFFFFFF' } };
     c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F766E' } };
     c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
   });
   ss.getRow(1).height = 30;
+  ss.pageSetup = { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 1, paperSize: 9 };
   const D = `'明細'!`;
   const Ls = L(settledCol);
   const Ln = L(noteCol);
   const xlsxWild = (str) => String(str).replace(/~/g, '~~').replace(/\*/g, '~*').replace(/\?/g, '~?').replace(/"/g, '""');
   const paidCrit = (name) => `"*${xlsxWild(name)} 已付*"`;
   const notPaidCrit = (name) => `"<>*${xlsxWild(name)} 已付*"`;
+  const bd = settleBreakdown(t);
+  const twoFamily = members.length === 2;
   members.forEach((m, k) => {
     const r = k + 2;
     const c = L(firstShareCol + k);
@@ -1699,25 +1755,43 @@ async function buildXlsx(t) {
       paidF += `-SUMIFS(${D}${oc}$2:${oc}$${lastData},${D}$G$2:$G$${lastData},A${r},${D}$${Ls}$2:$${Ls}$${lastData},"",${D}$${Ln}$2:$${Ln}$${lastData},${paidCrit(om.name)})`;
     });
     const owedF = `SUMIFS(${D}${c}$2:${c}$${lastData},${D}$${Ls}$2:$${Ls}$${lastData},"",${D}$${Ln}$2:$${Ln}$${lastData},${notPaidCrit(m.name)})`;
+    const netXfer = bd.netOf(m.id);
+    const detail = bd.textOf(m.id);
+    let fCell, gCell;
+    if (twoFamily) {
+      const other = k === 0 ? 3 : 2;
+      fCell = { formula: `IF(ROUND(E${r},0)<0,"給"&A${other}&" "&FIXED(-ROUND(E${r},0),0),IF(ROUND(E${r},0)>0,"收 ${home === 'TWD' ? 'NT$' : ''}"&FIXED(ROUND(E${r},0),0)&"${home === 'TWD' ? '' : ' '+home}",""))`, result: detail };
+      gCell = { formula: `ROUND(E${r},0)`, result: netXfer };
+    } else {
+      fCell = detail;
+      gCell = netXfer;
+    }
     const row = ss.addRow([
       m.name,
       memberHeadcount(m),
       { formula: paidF, result: mt.paid },
       { formula: owedF, result: mt.owed },
       { formula: `C${r}-D${r}`, result: mt.paid - mt.owed },
+      fCell,
+      gCell,
     ]);
     [3, 4, 5].forEach(ci => { row.getCell(ci).numFmt = '#,##0.00;[Red]-#,##0.00'; });
+    row.getCell(6).alignment = { wrapText: true, vertical: 'middle' };
+    row.getCell(7).numFmt = '#,##0;[Red]-#,##0';
   });
   const lastM = members.length + 1;
   const tr = lastM + 1;
   const sp = members.reduce((a, m) => a + (owedTot[m.id]?.paid || 0), 0);
   const so = members.reduce((a, m) => a + (owedTot[m.id]?.owed || 0), 0);
+  const gSum = members.reduce((a, m) => a + (bd.netOf(m.id) || 0), 0);
   const sumRow = ss.addRow([
     '合計',
     { formula: `SUM(B2:B${lastM})`, result: members.reduce((a, m) => a + memberHeadcount(m), 0) },
     { formula: `SUM(C2:C${lastM})`, result: sp },
     { formula: `SUM(D2:D${lastM})`, result: so },
     { formula: `C${tr}-D${tr}`, result: sp - so },
+    '',
+    { formula: `SUM(G2:G${lastM})`, result: gSum },
   ]);
   sumRow.eachCell(c => {
     c.font = { bold: true };
@@ -1725,14 +1799,21 @@ async function buildXlsx(t) {
     c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFECFDF5' } };
   });
   [3, 4, 5].forEach(ci => { sumRow.getCell(ci).numFmt = '#,##0.00;[Red]-#,##0.00'; });
+  sumRow.getCell(7).numFmt = '#,##0;[Red]-#,##0';
   ss.addRow([]);
   const okNow = Math.abs(Math.round((sp - so) * 100)) === 0;
   const chk = ss.addRow(['檢查', { formula: `IF(ROUND(C${tr}-D${tr},2)=0,"✔ 已付總和＝應分總和","✘ 已付總和≠應分總和")`, result: okNow ? '✔ 已付總和＝應分總和' : '✘ 已付總和≠應分總和' }]);
   chk.getCell(1).font = { bold: true };
   chk.getCell(2).font = { bold: true, color: { argb: okNow ? 'FF047857' : 'FFDC2626' } };
-  ss.mergeCells(`B${chk.number}:E${chk.number}`);
+  ss.mergeCells(`B${chk.number}:G${chk.number}`);
+  const eqParts = members.map((_, k) => `ROUND(E${k + 2},0)=G${k + 2}`);
+  const eqF = `IF(AND(${eqParts.join(',')}),"✔ 各家轉帳明細加總＝差額","✘ 各家轉帳明細加總≠差額")`;
+  const chk2 = ss.addRow(['檢查明細', { formula: eqF, result: bd.allMatch ? '✔ 各家轉帳明細加總＝差額' : '✘ 各家轉帳明細加總≠差額' }]);
+  chk2.getCell(1).font = { bold: true };
+  chk2.getCell(2).font = { bold: true, color: { argb: bd.allMatch ? 'FF047857' : 'FFDC2626' } };
+  ss.mergeCells(`B${chk2.number}:G${chk2.number}`);
   ss.addRow([]);
-  const transfers = settleWhole(t);
+  const transfers = bd.transfers;
   const unit = home === 'TWD' ? 'NT$' : '';
   const unitSuffix = home === 'TWD' ? '' : ' ' + home;
   const sentenceFor = (x) => `${memberName(x.from)} 要轉 ${unit}${Math.round(x.amount).toLocaleString('en-US')}${unitSuffix} 給 ${memberName(x.to)}`;
@@ -1741,14 +1822,14 @@ async function buildXlsx(t) {
     const f = `IF(ROUND(E2,0)<0,A2&" 要轉 ${unit}"&FIXED(-ROUND(E2,0),0)&"${unitSuffix} 給 "&A3,IF(ROUND(E2,0)>0,A3&" 要轉 ${unit}"&FIXED(ROUND(E2,0),0)&"${unitSuffix} 給 "&A2,"已結清，不用轉帳"))`;
     const res = transfers.length ? sentenceFor(transfers[0]) : '已結清，不用轉帳';
     const row = ss.addRow(['結果', { formula: f, result: res }]);
-    ss.mergeCells(`B${row.number}:E${row.number}`);
+    ss.mergeCells(`B${row.number}:G${row.number}`);
   } else if (!transfers.length) {
     const row = ss.addRow(['結果', '已結清，不用轉帳']);
-    ss.mergeCells(`B${row.number}:E${row.number}`);
+    ss.mergeCells(`B${row.number}:G${row.number}`);
   } else {
     transfers.forEach((x, i) => {
       const row = ss.addRow([i === 0 ? '結果' : '', sentenceFor(x)]);
-      ss.mergeCells(`B${row.number}:E${row.number}`);
+      ss.mergeCells(`B${row.number}:G${row.number}`);
     });
   }
   for (let r = resultRowStart; r <= ss.rowCount; r++) {
@@ -1757,10 +1838,10 @@ async function buildXlsx(t) {
     ss.getRow(r).height = 24;
   }
   const noteRow = ss.addRow(['', members.length > 2
-    ? '金額四捨五入到元；多於兩家時依 App 的最少轉帳演算法列出。已結清列不列入結算；備註有「X 已付」的應分也不列入，付款人家已付合計會扣掉同額。'
-    : '金額依 E2 差額四捨五入到元。已結清列不列入結算；備註有「X 已付」的應分也不列入，付款人家已付合計會扣掉同額。']);
+    ? '金額四捨五入到元；多於兩家時依 App 的最少轉帳演算法列出。轉帳明細列出每家要付給各應收家的金額，加總應等於差額。已結清列不列入結算；備註有「X 已付」的應分也不列入，付款人家已付合計會扣掉同額。'
+    : '金額依 E2 差額四捨五入到元。轉帳明細加總應等於差額。已結清列不列入結算；備註有「X 已付」的應分也不列入，付款人家已付合計會扣掉同額。']);
   noteRow.getCell(2).font = { italic: true, color: { argb: 'FF5B7C78' } };
-  ss.mergeCells(`B${noteRow.number}:E${noteRow.number}`);
+  ss.mergeCells(`B${noteRow.number}:G${noteRow.number}`);
 
   const buf = await wb.xlsx.writeBuffer();
   return new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
