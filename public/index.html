@@ -1419,12 +1419,8 @@ function rateLabel(e, t) {
   if (e.currency === t.homeCurrency) return '';
   const r = expenseRate(e, t);
   if (!(r > 0)) return '<span class="rate-tag warn">缺匯率</span>';
-  let tag = '';
-  if (e.rateManual) tag = '手動';
-  else if (e.rateProvisional) tag = '暫定';
-  else if (e.rateSource === 'bot' || e.rateSource === 'bot-mirror') tag = '台銀';
-  else if (!e.rate) tag = '預設';
-  return `≈ ${money(roundMoney(homeAmountOf(e, t), t.homeCurrency), t.homeCurrency)} · ${r}${tag ? `<span class="rate-tag ${e.rateProvisional ? 'warn' : ''}">${tag}</span>` : ''}`;
+  // 清單右側只顯示換算後的台幣金額（不顯示匯率與來源標籤），靠右對齊
+  return `≈ ${money(roundMoney(homeAmountOf(e, t), t.homeCurrency), t.homeCurrency)}`;
 }
 
 function renderTrip() {
