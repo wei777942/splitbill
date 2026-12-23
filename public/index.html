@@ -463,6 +463,11 @@ input[readonly]:focus { border-color: var(--line); }
 .grp-debt-info { min-width: 0; flex: 1 1 auto; font-size: 0.86rem; font-weight: 600; }
 .grp-debt-hint { color: #c2410c; font-size: 0.72rem; font-weight: 500; margin-top: 2px; }
 .grp-settle-btn { white-space: nowrap; flex: 0 0 auto; min-height: 36px; padding: 6px 12px; border-radius: 10px; background: #ecfdf5; color: var(--accent); font-weight: 700; font-size: 0.84rem; }
+
+.qg-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 8px; }
+.qg-label { color: var(--muted); font-size: 0.8rem; white-space: nowrap; }
+.qg-btn { min-height: 34px; padding: 4px 12px; border-radius: 999px; background: #eff6ff; color: #1d4ed8; border: 1.5px solid #bfdbfe; font-weight: 600; font-size: 0.86rem; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.qg-btn.on { background: #dbeafe; border-color: #2563eb; color: #1e3a8a; box-shadow: inset 0 0 0 1px #2563eb; }
 </style>
 </head>
 <body>
@@ -2740,6 +2745,14 @@ function openExpenseModal(editId) {
       ${Object.entries(SPLIT_LABEL).map(([k, v]) => `<button type="button" data-split="${k}" class="${splitType===k?'on':''}">${v}</button>`).join('')}
     </div>
     <label class="field" style="margin-top:10px">誰一起分（可不全選；只勾一家＝自己付自己的）</label>
+    ${(() => {
+      const qg = tripGroups(t).map(g => ({ g, ids: liveMemberIds(t, g.memberIds) })).filter(x => x.ids.length);
+      if (!qg.length) return '';
+      return `<div class="qg-row" id="e-quick-groups"><span class="qg-label">群組快捷：</span>${qg.map(({ g, ids }) => {
+        const on = ids.every(id => selected.has(id));
+        return `<button type="button" class="qg-btn ${on ? 'on' : ''}" data-quick-group="${escapeHtml(g.id)}" data-members="${escapeHtml(ids.join(','))}" aria-pressed="${on ? 'true' : 'false'}">${escapeHtml(groupDisplayName(t, g))}</button>`;
+      }).join('')}</div>`;
+    })()}
     <div class="check-grid" id="e-shares">
       ${t.members.map(m => {
         const on = selected.has(m.id);
@@ -3000,6 +3013,33 @@ function openExpenseModal(editId) {
         syncModeUI();
       };
     });
+    const rowOf = (id) => [...modal.querySelectorAll('.check-item')].find(r => r.getAttribute('data-mid') === id);
+    const rowChecked = (row) => !!row && row.querySelector('input[type=checkbox]').checked;
+    const setRowChecked = (row, on) => {
+      if (!row) return;
+      const cb = row.querySelector('input[type=checkbox]');
+      cb.checked = on;
+      row.classList.toggle('on', on);
+      row.querySelectorAll('.custom-amt, .ratio-inp').forEach(x => { x.disabled = !on; });
+    };
+    const syncQuickGroups = () => {
+      modal.querySelectorAll('[data-quick-group]').forEach(btn => {
+        const ids = btn.getAttribute('data-members').split(',').filter(Boolean);
+        const on = ids.length > 0 && ids.every(id => rowChecked(rowOf(id)));
+        btn.classList.toggle('on', on);
+        btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    };
+    modal.querySelectorAll('[data-quick-group]').forEach(btn => {
+      btn.onclick = () => {
+        const ids = btn.getAttribute('data-members').split(',').filter(Boolean);
+        const allOn = ids.length > 0 && ids.every(id => rowChecked(rowOf(id)));
+        ids.forEach(id => setRowChecked(rowOf(id), !allOn));
+        if (mode === 'custom') syncAmountField();
+        updateHint();
+        syncQuickGroups();
+      };
+    });
     modal.querySelectorAll('.check-item').forEach(row => {
       const cb = row.querySelector('input[type=checkbox]');
       cb.onchange = () => {
@@ -3007,6 +3047,7 @@ function openExpenseModal(editId) {
         row.querySelectorAll('.custom-amt, .ratio-inp').forEach(x => { x.disabled = !cb.checked; });
         if (mode === 'custom') syncAmountField();
         updateHint();
+        syncQuickGroups();
       };
       row.querySelectorAll('.custom-amt, .ratio-inp').forEach(x => {
         x.oninput = () => { if (mode === 'custom') syncAmountField(); updateHint(); };
