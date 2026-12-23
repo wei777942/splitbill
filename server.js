@@ -228,6 +228,8 @@ function normalizeGroups(groups) {
         note: String(x.note || '').slice(0, 120),
         date: typeof x.date === 'string' ? x.date.slice(0, 10) : '',
         createdAt: Number(x.createdAt) || Date.now(),
+        // Optional recipient (付給誰); older records without it stay group-only bookkeeping
+        ...(typeof x.toMemberId === 'string' && x.toMemberId ? { toMemberId: x.toMemberId.slice(0, 40) } : {}),
       });
     });
     out.push({ id, name: String(g.name || '').slice(0, 60), memberIds, extraPayments });

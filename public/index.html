@@ -436,6 +436,33 @@ input[readonly]:focus { border-color: var(--line); }
 .grp-save-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; margin-top: 8px; align-items: center; }
 .grp-trial { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: center; margin-top: 8px; }
 .grp-trial label { color: var(--muted); font-size: 0.82rem; white-space: nowrap; }
+
+.fab-bar.fab3 { flex-wrap: nowrap; }
+.fab-bar.fab3 .btn { flex: 1 1 0; min-width: 0; max-width: none; white-space: nowrap; padding-left: 6px; padding-right: 6px; }
+.repay-card { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 6px 0; padding: 10px 10px; border-radius: 12px; background: #eff6ff; border: 1px solid #dbeafe; }
+.repay-main { min-width: 0; flex: 1 1 auto; }
+.repay-title { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: 0.92rem; min-width: 0; }
+.repay-title span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.repay-tag { flex: 0 0 auto; font-size: 0.7rem; font-weight: 800; color: #1d4ed8; background: #dbeafe; border-radius: 6px; padding: 1px 6px; white-space: nowrap; }
+.repay-note { color: var(--muted); font-size: 0.76rem; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.repay-side { flex: 0 0 auto; text-align: right; }
+.repay-amt { font-weight: 800; white-space: nowrap; font-variant-numeric: tabular-nums; color: #1e3a8a; }
+.repay-side .del { margin-top: 4px; font-size: 0.72rem; padding: 3px 8px; border-radius: 8px; background: #fef2f2; color: var(--danger); white-space: nowrap; min-height: 28px; }
+.repay-adj { font-size: 0.74rem; color: #1d4ed8; font-weight: 600; }
+.grp-pay { grid-template-columns: minmax(0, 1fr) auto auto; }
+.grp-pay .n { white-space: normal; overflow: visible; text-overflow: clip; }
+.grp-form { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); }
+.grp-to { grid-column: 1 / -1; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: center; }
+.grp-to span { color: var(--muted); font-size: 0.82rem; white-space: nowrap; }
+.grp-to select { min-width: 0; font-size: 16px; }
+.grp-warn { margin: 8px 0 0; padding: 6px 10px; border-radius: 10px; background: #fff7ed; color: #c2410c; font-size: 0.76rem; line-height: 1.4; }
+.grp-settle { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.grp-settle-title { font-weight: 700; font-size: 0.86rem; }
+.grp-debt { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; }
+.grp-debt + .grp-debt { border-top: 1px dashed var(--line); }
+.grp-debt-info { min-width: 0; flex: 1 1 auto; font-size: 0.86rem; font-weight: 600; }
+.grp-debt-hint { color: #c2410c; font-size: 0.72rem; font-weight: 500; margin-top: 2px; }
+.grp-settle-btn { white-space: nowrap; flex: 0 0 auto; min-height: 36px; padding: 6px 12px; border-radius: 10px; background: #ecfdf5; color: var(--accent); font-weight: 700; font-size: 0.84rem; }
 </style>
 </head>
 <body>
@@ -994,7 +1021,7 @@ function connectSSE(code) {
         applyingRemote = false;
         cacheTrip(state.trip);
         state.sync = 'on';
-        if (state.view === 'trip' || state.view === 'settle') render();
+        if (state.view === 'trip' || state.view === 'settle' || state.view === 'groups') render();
         else updateSyncDot();
       } catch (_) {}
     };
@@ -1134,16 +1161,70 @@ async function copyText(text) {
 /* ========== Settlement ========== */
 function computeBalances(trip) {
   const home = trip.homeCurrency;
-  const tot = memberTotals(trip, openExpenses(trip), { settle: true });
+  const tot = settlementTotals(trip);
   const bal = {};
   Object.entries(tot).forEach(([id, r]) => { bal[id] = roundMoney(r.balance, home); });
   return bal;
 }
 
+/** Group repayments that name a recipient (付給誰). Older records without toMemberId are ignored here. */
+function repaymentsWithRecipient(trip) {
+  const alive = new Set((trip.members || []).map(m => m.id));
+  const out = [];
+  (Array.isArray(trip.groups) ? trip.groups : []).forEach(g => {
+    (g.extraPayments || []).forEach(x => {
+      if (!x || !x.toMemberId || !alive.has(x.toMemberId) || !(Number(x.amount) > 0)) return;
+      out.push({ group: g, pay: x });
+    });
+  });
+  return out;
+}
+function repaymentDate(x) {
+  if (x && x.date && /^\d{4}-\d{2}-\d{2}$/.test(x.date)) return x.date;
+  return dateInTaipei(x?.createdAt || Date.now());
+}
+/**
+ * Repayment adjustments on top of the expense settlement:
+ * recipient: -amount (already received). Paying group members other than the recipient:
+ * +amount split by their unpaid debt (base balance < 0); if nobody owes, split evenly.
+ */
+function repaymentDelta(trip, base) {
+  const delta = {};
+  (trip.members || []).forEach(m => { delta[m.id] = 0; });
+  const alive = new Set((trip.members || []).map(m => m.id));
+  repaymentsWithRecipient(trip).forEach(({ group, pay }) => {
+    const to = pay.toMemberId;
+    const amount = Number(pay.amount) || 0;
+    const members = (group.memberIds || []).filter(id => alive.has(id) && id !== to);
+    if (!members.length) return;
+    delta[to] -= amount;
+    const debtors = members.filter(id => ((base[id] || {}).balance || 0) < -0.005);
+    if (debtors.length) {
+      const sumW = debtors.reduce((a, id) => a - base[id].balance, 0);
+      debtors.forEach(id => { delta[id] += amount * (-base[id].balance) / sumW; });
+    } else {
+      members.forEach(id => { delta[id] += amount / members.length; });
+    }
+  });
+  return delta;
+}
+/** Final settlement totals: base (expenses, 已結清/已付 excluded) + repayment adjustments. */
+function settlementTotals(trip) {
+  const base = memberTotals(trip, openExpenses(trip), { settle: true });
+  const delta = repaymentDelta(trip, base);
+  const out = {};
+  Object.entries(base).forEach(([id, r]) => {
+    const d = delta[id] || 0;
+    out[id] = { paid: r.paid, owed: r.owed, baseBalance: r.balance, repayDelta: d, balance: r.balance + d };
+  });
+  return out;
+}
+function hasRepayments(trip) { return repaymentsWithRecipient(trip).length > 0; }
+
 /** Transfers rounded to whole units (NT$) — matches the Excel 結算 sheet. */
 function settleWhole(trip) {
   const home = trip.homeCurrency;
-  const tot = memberTotals(trip, openExpenses(trip), { settle: true });
+  const tot = settlementTotals(trip);
   const ms = trip.members || [];
   if (ms.length === 2) {
     const b = roundHalfAway(tot[ms[0].id]?.balance || 0);
@@ -1193,7 +1274,7 @@ function settleBreakdown(trip) {
     const x = byId[id] || { paySum: 0, recvSum: 0 };
     return x.recvSum - x.paySum;
   };
-  const tot = memberTotals(trip, openExpenses(trip), { settle: true });
+  const tot = settlementTotals(trip);
   const allMatch = (trip.members || []).every(m => {
     const bal = (tot[m.id] || {}).balance || 0;
     return netOf(m.id) === roundHalfAway(bal);
@@ -1416,9 +1497,11 @@ function renderCreated() {
 
 function renderSummaryTable(t, opts = {}) {
   const home = t.homeCurrency;
-  const tot = memberTotals(t, openExpenses(t), { settle: true });
+  const final = !!opts.breakdown;
+  const tot = final ? settlementTotals(t) : memberTotals(t, openExpenses(t), { settle: true });
   const bd = opts.breakdown ? settleBreakdown(t) : null;
   let sp = 0, so = 0;
+  let anyAdj = false;
   const rows = (t.members || []).map(m => {
     const r = tot[m.id] || { paid: 0, owed: 0, balance: 0 };
     sp += r.paid; so += r.owed;
@@ -1426,14 +1509,17 @@ function renderSummaryTable(t, opts = {}) {
     const cls = b > 0.005 ? 'pos' : b < -0.005 ? 'neg' : '';
     const tag = b > 0.005 ? '應收' : b < -0.005 ? '應付' : '結清';
     const detail = bd ? bd.textOf(m.id) : '';
+    const adj = final && Math.abs(r.repayDelta || 0) > 0.005 ? r.repayDelta : 0;
+    if (adj) anyAdj = true;
     const main = `<tr>
       <td class="nm">${escapeHtml(m.name)}<span class="hc">${memberHeadcount(m)}人</span></td>
       <td>${fmtNum(r.paid, home)}</td>
       <td>${fmtNum(r.owed, home)}</td>
       <td class="${cls}"><span class="tag">${tag}</span>${fmtNum(Math.abs(r.balance), home)}</td>
     </tr>`;
+    const adjLine = adj ? `<tr class="xfer-line"><td colspan="4"><div class="repay-adj">還款調整 ${adj > 0 ? '+' : '−'}${fmtNum(Math.abs(adj), home)}（消費差額 ${fmtNum(r.baseBalance, home)}）</div></td></tr>` : '';
     const sub = detail ? `<tr class="xfer-line"><td colspan="4"><div class="xfer-detail ${cls}">${escapeHtml(detail)}</div></td></tr>` : '';
-    return main + sub;
+    return main + adjLine + sub;
   }).join('');
   const ok = Math.abs(roundMoney(sp - so, home)) < 0.005;
   const bdNote = bd ? `<p class="muted small" style="margin:6px 0 0">${bd.allMatch ? '✔ 各家轉帳明細加總＝差額' : '✘ 各家轉帳明細加總≠差額'}</p>` : '';
@@ -1442,7 +1528,7 @@ function renderSummaryTable(t, opts = {}) {
     <tbody>${rows}</tbody>
     <tfoot><tr><td>合計</td><td>${fmtNum(sp, home)}</td><td>${fmtNum(so, home)}</td><td class="chk ${ok ? 'pos' : 'neg'}">${ok ? '✔ 相符' : '✘ 不符'}</td></tr></tfoot>
   </table>
-  ${opts.note === false ? '' : `<p class="muted small" style="margin:6px 0 0">單位 ${home}。已付＝自己付掉的錢；應分＝該負擔的錢；差額＝已付－應分</p>`}
+  ${opts.note === false ? '' : `<p class="muted small" style="margin:6px 0 0">單位 ${home}。已付＝自己付掉的錢；應分＝該負擔的錢；差額＝已付－應分${anyAdj ? '＋還款調整' : ''}</p>`}
   ${settledExcludeNote(t) ? `<p class="muted small" style="margin:6px 0 0">${escapeHtml(settledExcludeNote(t))}</p>` : ''}
   ${bdNote}`;
 }
@@ -1499,11 +1585,16 @@ function renderTrip() {
     </div>
     ${(() => {
       const list = [...(t.expenses || [])];
-      if (!list.length) return '<div class="empty">還沒有支出<br>點下方「記一筆」開始</div>';
+      const repayList = repaymentsWithRecipient(t);
+      if (!list.length && !repayList.length) return '<div class="empty">還沒有支出<br>點下方「記一筆」開始</div>';
       const byDate = {};
       list.forEach(e => {
         const d = expenseDate(e);
-        (byDate[d] = byDate[d] || []).push(e);
+        (byDate[d] = byDate[d] || []).push({ kind: 'exp', e, at: e.createdAt || 0 });
+      });
+      repayList.forEach(({ group, pay }) => {
+        const d = repaymentDate(pay);
+        (byDate[d] = byDate[d] || []).push({ kind: 'repay', g: group, x: pay, at: pay.createdAt || 0 });
       });
       const days = Object.keys(byDate).sort((a, b) => b.localeCompare(a));
       const filter = state.expenseDateFilter;
@@ -1521,13 +1612,28 @@ function renderTrip() {
       </div>`;
       const showDays = active === 'all' ? days : [active];
       const groups = showDays.map(day => {
-        const items = byDate[day].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        const entries = byDate[day].sort((a, b) => (b.at || 0) - (a.at || 0));
+        const items = entries.filter(x => x.kind === 'exp').map(x => x.e);
         const dayHome = items.reduce((s, e) => s + homeAmountOf(e, t), 0);
         const personLines = dayPersonSpend(openExpenses(t, items), t);
         const detail = active !== 'all' && state.owedOpen
           ? `<div class="day-person">${personLines.map(l => `<div>${l}</div>`).join('') || '<div>尚無分攤</div>'}</div>`
           : '';
-        const rows = items.map(e => {
+        const rows = entries.map(entry => {
+          if (entry.kind === 'repay') {
+            const g = entry.g, x = entry.x;
+            return `<div class="repay-card" data-repay="${g.id}|${x.id}">
+              <div class="repay-main">
+                <div class="repay-title"><span class="repay-tag">還款</span><span>${escapeHtml(groupDisplayName(t, g))} 轉給 ${escapeHtml(memberName(x.toMemberId))}</span></div>
+                ${x.note ? `<div class="repay-note">${escapeHtml(x.note)}</div>` : ''}
+              </div>
+              <div class="repay-side">
+                <div class="repay-amt">${homeMoneyWhole(roundHalfAway(x.amount), t.homeCurrency)}</div>
+                <button type="button" class="del" data-repay-del="${g.id}|${x.id}">刪除</button>
+              </div>
+            </div>`;
+          }
+          const e = entry.e;
           const thumbs = (e.photoIds||[]).map(pid =>
             `<img class="thumb" src="/api/trips/${t.code}/photos/${pid}" alt="收據" data-photo-view="${pid}" loading="lazy">`
           ).join('');
@@ -1552,7 +1658,7 @@ function renderTrip() {
           </div>`;
         }).join('');
         return `<div class="day-group">
-          <div class="day-head"><span>${formatDateLabel(day)}</span><span class="sub">小計 ${money(roundMoney(dayHome, t.homeCurrency), t.homeCurrency)}</span></div>
+          <div class="day-head"><span>${formatDateLabel(day)}</span><span class="sub">${items.length ? `小計 ${money(roundMoney(dayHome, t.homeCurrency), t.homeCurrency)}` : '僅還款，不計入支出'}</span></div>
           ${detail}
           <div class="expense-list">${rows}</div>
         </div>`;
@@ -1560,7 +1666,8 @@ function renderTrip() {
       return tabs + groups;
     })()}
   </div>
-  <div class="fab-bar no-print">
+  <div class="fab-bar fab3 no-print">
+    <button class="btn secondary" id="btn-groups">群組</button>
     <button class="btn secondary" id="btn-settle">結算</button>
     <button class="btn" id="btn-add-exp">記一筆</button>
   </div>`;
@@ -1596,6 +1703,22 @@ function groupSums(t, ids) {
   });
   return { paid, owed, net: roundHalfAway(paid - owed) };
 }
+/** Sum of the group's members' final settlement balances (after repayments), whole NT$. */
+function groupFinalNet(t, ids) {
+  const tot = settlementTotals(t);
+  return roundHalfAway(liveMemberIds(t, ids).reduce((a, id) => a + ((tot[id] || {}).balance || 0), 0));
+}
+function remainingFromFinal(baseNet, finalNet, extra, home) {
+  if (baseNet < 0) {
+    if (finalNet < 0) return { text: `還差 ${homeMoneyWhole(-finalNet, home)}`, cls: 'neg' };
+    if (finalNet === 0) return { text: '已繳清', cls: 'pos' };
+    return { text: `多繳 ${homeMoneyWhole(finalNet, home)}`, cls: 'pos' };
+  }
+  if (extra > 0) return { text: `應收回 ${homeMoneyWhole(finalNet, home)}`, cls: 'pos' };
+  if (finalNet > 0) return { text: `應收 ${homeMoneyWhole(finalNet, home)}`, cls: 'pos' };
+  if (finalNet < 0) return { text: `應付 ${homeMoneyWhole(-finalNet, home)}`, cls: 'neg' };
+  return { text: '已結清', cls: '' };
+}
 function groupExtraSum(g) {
   return (g.extraPayments || []).reduce((s, x) => s + (Number(x.amount) || 0), 0);
 }
@@ -1616,13 +1739,15 @@ function remainingLabel(net, extra, home) {
   if (net > 0) return { text: `應收 ${homeMoneyWhole(net, home)}`, cls: 'pos' };
   return { text: '已結清', cls: '' };
 }
-function groupStatsHtml(t, ids, extra, attrs = '') {
+function groupStatsHtml(t, ids, extra, attrs = '', opts = {}) {
   const home = t.homeCurrency;
   const s = groupSums(t, ids);
   const nl = netLabel(s.net, home);
-  const rl = remainingLabel(s.net, extra, home);
+  const rl = opts.final
+    ? remainingFromFinal(s.net, groupFinalNet(t, ids), roundHalfAway(extra), home)
+    : remainingLabel(s.net, extra, home);
   return `<div class="grp-stats" ${attrs}>
-    <div class="grp-stat"><span class="k">結算總額</span><span class="v ${nl.cls}" data-g="net">${escapeHtml(nl.text)}</span></div>
+    <div class="grp-stat"><span class="k">${opts.final ? '消費結算總額' : '結算總額'}</span><span class="v ${nl.cls}" data-g="net">${escapeHtml(nl.text)}</span></div>
     <div class="grp-sub">已付 ${fmtNum(s.paid, home)} · 應分 ${fmtNum(s.owed, home)}</div>
     <div class="grp-stat"><span class="k">已額外繳付</span><span class="v" data-g="extra">${homeMoneyWhole(roundHalfAway(extra), home)}</span></div>
     <div class="grp-stat"><span class="k">還差多少</span><span class="v ${rl.cls}" data-g="remain">${escapeHtml(rl.text)}</span></div>
@@ -1630,6 +1755,67 @@ function groupStatsHtml(t, ids, extra, attrs = '') {
 }
 function memberChipsHtml(t, selected, attr) {
   return `<div class="grp-chips">${(t.members || []).map(m => `<button type="button" class="grp-chip ${selected.includes(m.id) ? 'on' : ''}" ${attr}="${m.id}" aria-pressed="${selected.includes(m.id)}">${escapeHtml(m.name)}</button>`).join('')}</div>`;
+}
+function recipientChoices(t, g) {
+  const ids = liveMemberIds(t, g.memberIds);
+  const ms = t.members || [];
+  if (ids.length === 1) return ms.filter(m => m.id !== ids[0]);
+  return ms;
+}
+function defaultRecipient(t, g) {
+  const choices = recipientChoices(t, g);
+  const base = memberTotals(t, openExpenses(t), { settle: true });
+  let best = '', bestBal = -Infinity;
+  choices.forEach(m => {
+    const b = (base[m.id] || {}).balance || 0;
+    if (b > bestBal + 1e-9) { bestBal = b; best = m.id; }
+  });
+  return best;
+}
+/** Per payer: unpaid shares of this group's members in open expenses that payer paid. */
+function groupDebtsByPayer(t, g) {
+  const ids = new Set(liveMemberIds(t, g.memberIds));
+  const map = new Map();
+  openExpenses(t).forEach(e => {
+    const shares = computeShares(e, t);
+    const sharers = new Set((e.shares || []).map(x => x && x.memberId));
+    ids.forEach(mid => {
+      if (mid === e.payerId || !sharers.has(mid) || isSharePaid(e, mid)) return;
+      const amt = shares[mid] || 0;
+      if (!(amt > 0.005) || !e.payerId) return;
+      if (!map.has(e.payerId)) map.set(e.payerId, { amount: 0, expIds: new Set() });
+      const row = map.get(e.payerId);
+      row.amount += amt;
+      row.expIds.add(e.id);
+    });
+  });
+  return [...map.entries()].map(([payerId, v]) => ({ payerId, amount: v.amount, n: v.expIds.size }));
+}
+function groupRepaidTo(g, payerId) {
+  return (g.extraPayments || []).filter(x => x && x.toMemberId === payerId).reduce((a, x) => a + (Number(x.amount) || 0), 0);
+}
+function markSharePaid(exp, memberId) {
+  if (!exp || !memberId || memberId === exp.payerId) return false;
+  const np = nonPayerShareIds(exp);
+  if (!np.includes(memberId) || isSharePaid(exp, memberId)) return false;
+  const paid = new Set(exp.settled && !normalizeSettledMembers(exp).length ? np : normalizeSettledMembers(exp));
+  paid.add(memberId);
+  exp.settledMembers = np.filter(id => paid.has(id));
+  exp.settled = np.length > 0 && np.every(id => paid.has(id));
+  return true;
+}
+function settleGroupToPayer(t, g, payerId) {
+  const ids = liveMemberIds(t, g.memberIds);
+  let n = 0;
+  const touched = new Set();
+  openExpenses(t).forEach(e => {
+    if (e.payerId !== payerId) return;
+    ids.forEach(mid => { if (markSharePaid(e, mid)) touched.add(e.id); });
+  });
+  n = touched.size;
+  const before = (g.extraPayments || []).length;
+  g.extraPayments = (g.extraPayments || []).filter(x => !(x && x.toMemberId === payerId));
+  return { n, removed: before - g.extraPayments.length };
 }
 function renderGroupsCard(t) {
   const home = t.homeCurrency;
@@ -1640,6 +1826,18 @@ function renderGroupsCard(t) {
     const editing = groupUi.editId === g.id;
     const pays = (g.extraPayments || []).slice().sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
     const draft = groupUi.payDraft[g.id] || { amount: '', note: '' };
+    const choices = recipientChoices(t, g);
+    const chosen = draft.to && choices.some(m => m.id === draft.to) ? draft.to : defaultRecipient(t, g);
+    const extra = groupExtraSum(g);
+    const baseNet = groupSums(t, ids).net;
+    const warn = pays.length && extra > 0 && baseNet + roundHalfAway(extra) > 0;
+    const debts = groupDebtsByPayer(t, g);
+    const payLine = (x) => {
+      const d = escapeHtml(String(x.date || '').slice(5).replace('-', '/'));
+      const to = x.toMemberId ? `轉給 ${escapeHtml(memberName(x.toMemberId))}` : '';
+      const note = escapeHtml(x.note || (x.toMemberId ? '還款' : '額外繳付'));
+      return [d, to, note].filter(Boolean).join(' · ');
+    };
     return `<div class="grp" data-group="${g.id}">
       <div class="grp-head">
         <div class="grp-title"><div class="gn">${escapeHtml(groupDisplayName(t, g))}</div><div class="gm">${escapeHtml(names)}</div></div>
@@ -1653,18 +1851,30 @@ function renderGroupsCard(t) {
         ${memberChipsHtml(t, groupUi.editMembers, 'data-group-edit-member')}
         <div class="grp-actions"><button type="button" class="cancel" data-group-edit-cancel>取消</button><button type="button" class="grp-save" data-group-edit-save="${g.id}">儲存</button></div>
       </div>` : ''}
-      ${groupStatsHtml(t, ids, groupExtraSum(g))}
+      ${groupStatsHtml(t, ids, extra, '', { final: true })}
+      ${warn ? `<p class="grp-warn">提醒：這組同時有先轉帳與已付紀錄，若已計入單筆已付，可刪除重複的先轉帳</p>` : ''}
       ${pays.length ? `<div class="grp-pays">${pays.map(x => `<div class="grp-pay">
-          <span class="d">${escapeHtml(String(x.date || '').slice(5).replace('-', '/'))}</span>
-          <span class="n">${escapeHtml(x.note || '額外繳付')}</span>
+          <span class="n">${payLine(x)}</span>
           <span class="a">${homeMoneyWhole(roundHalfAway(x.amount), home)}</span>
           <button type="button" class="del" data-group-pay-del="${g.id}|${x.id}">刪除</button>
         </div>`).join('')}</div>` : ''}
       <div class="grp-form">
-        <input type="text" inputmode="decimal" autocomplete="off" placeholder="繳付金額" aria-label="額外繳付金額" data-group-pay-amt="${g.id}" value="${escapeHtml(draft.amount)}">
+        <input type="text" inputmode="decimal" autocomplete="off" placeholder="繳付金額" aria-label="還款金額" data-group-pay-amt="${g.id}" value="${escapeHtml(draft.amount)}">
         <input type="text" maxlength="120" placeholder="先轉帳／公費" aria-label="備註（選填）" data-group-pay-note="${g.id}" value="${escapeHtml(draft.note)}">
+        <label class="grp-to"><span>付給誰</span><select data-group-pay-to="${g.id}" aria-label="付給誰">${choices.map(m => `<option value="${m.id}" ${m.id === chosen ? 'selected' : ''}>${escapeHtml(m.name)}</option>`).join('')}</select></label>
         <button type="button" class="grp-submit" data-group-pay-add="${g.id}">記一筆繳付</button>
       </div>
+      ${debts.length ? `<div class="grp-settle">
+        <div class="grp-settle-title">一次結清 <span class="muted small">自動勾已付，不另記還款</span></div>
+        ${debts.map(d => {
+          const prior = groupRepaidTo(g, d.payerId);
+          return `<div class="grp-debt">
+            <div class="grp-debt-info"><div>欠 ${escapeHtml(memberName(d.payerId))}（${d.n} 筆，約 ${homeMoneyWhole(roundHalfAway(d.amount), home)}）</div>
+            ${prior > 0 ? `<div class="grp-debt-hint">含先轉帳 ${homeMoneyWhole(roundHalfAway(prior), home)}，結清會一併轉為已付不重複扣</div>` : ''}</div>
+            <button type="button" class="grp-settle-btn" data-group-settle="${g.id}|${d.payerId}">結清給 ${escapeHtml(memberName(d.payerId))}</button>
+          </div>`;
+        }).join('')}
+      </div>` : ''}
     </div>`;
   }).join('') : '';
 
@@ -1689,6 +1899,17 @@ function renderGroupsCard(t) {
     ${fixed}
     ${picker}
   </div>`;
+}
+function renderGroupsPage() {
+  const t = state.trip;
+  return `
+  <div class="topbar">
+    <button class="icon-btn" id="btn-back-groups" title="返回">←</button>
+    <h1>群組與還款</h1>
+    <span style="width:40px"></span>
+  </div>
+  ${renderGroupsCard(t)}
+  <div style="height:24px"></div>`;
 }
 function ensureGroups(t) { if (!Array.isArray(t.groups)) t.groups = []; return t.groups; }
 function bindGroups() {
@@ -1765,6 +1986,24 @@ function bindGroups() {
     const id = inp.getAttribute('data-group-pay-amt');
     groupUi.payDraft[id] = { ...(groupUi.payDraft[id] || { amount: '', note: '' }), amount: inp.value };
   }));
+  document.querySelectorAll('[data-group-pay-to]').forEach(sel => sel.addEventListener('change', () => {
+    const id = sel.getAttribute('data-group-pay-to');
+    groupUi.payDraft[id] = { ...(groupUi.payDraft[id] || { amount: '', note: '' }), to: sel.value };
+  }));
+  document.querySelectorAll('[data-group-settle]').forEach(b => b.addEventListener('click', () => {
+    const [gid, payerId] = b.getAttribute('data-group-settle').split('|');
+    const t = state.trip;
+    const g = tripGroups(t).find(x => x.id === gid);
+    if (!g) return;
+    const prior = groupRepaidTo(g, payerId);
+    const res = settleGroupToPayer(t, g, payerId);
+    scheduleSave();
+    render();
+    const who = memberName(payerId);
+    toast(res.removed
+      ? `已將 ${who} 代墊的 ${res.n} 筆標為已付，並清除先轉給 ${who} 的 ${res.removed} 筆還款（${homeMoneyWhole(roundHalfAway(prior), t.homeCurrency)}）`
+      : `已將 ${who} 代墊的 ${res.n} 筆標為已付`);
+  }));
   document.querySelectorAll('[data-group-pay-note]').forEach(inp => inp.addEventListener('input', () => {
     const id = inp.getAttribute('data-group-pay-note');
     groupUi.payDraft[id] = { ...(groupUi.payDraft[id] || { amount: '', note: '' }), note: inp.value };
@@ -1777,8 +2016,11 @@ function bindGroups() {
     const noteEl = document.querySelector(`[data-group-pay-note="${id}"]`);
     const v = parseAmountInput(amtEl ? amtEl.value : '');
     if (!(v > 0)) { toast('請輸入繳付金額'); return; }
+    const toEl = document.querySelector(`[data-group-pay-to="${id}"]`);
+    const to = toEl ? toEl.value : '';
+    if (!to) { toast('請選擇付給誰'); return; }
     if (!Array.isArray(g.extraPayments)) g.extraPayments = [];
-    g.extraPayments.push({ id: uid(), amount: v, note: String(noteEl ? noteEl.value : '').trim(), date: todayTaipei(), createdAt: Date.now() });
+    g.extraPayments.push({ id: uid(), amount: v, note: String(noteEl ? noteEl.value : '').trim(), date: todayTaipei(), createdAt: Date.now(), toMemberId: to });
     delete groupUi.payDraft[id];
     scheduleSave();
     render();
@@ -1796,7 +2038,7 @@ function bindGroups() {
 function renderSettle() {
   const t = state.trip;
   const home = t.homeCurrency;
-  const tot = memberTotals(t, openExpenses(t), { settle: true });
+  const tot = settlementTotals(t);
   const transfers = settleWhole(t);
   const bd = settleBreakdown(t);
   const exps = t.expenses || [];
@@ -1812,7 +2054,7 @@ function renderSettle() {
   (t.members || []).forEach(m => {
     const r = tot[m.id] || { paid: 0, owed: 0, balance: 0 };
     const tag = r.balance > 0.005 ? '應收' : r.balance < -0.005 ? '應付' : '結清';
-    lines.push(`${m.name}（${memberHeadcount(m)}人）：已付 ${fmtNum(r.paid, home)}／應分 ${fmtNum(r.owed, home)}／${tag} ${fmtNum(Math.abs(r.balance), home)}`);
+    lines.push(`${m.name}（${memberHeadcount(m)}人）：已付 ${fmtNum(r.paid, home)}／應分 ${fmtNum(r.owed, home)}／${tag} ${fmtNum(Math.abs(r.balance), home)}${Math.abs(r.repayDelta || 0) > 0.005 ? `（還款調整 ${r.repayDelta > 0 ? '+' : '−'}${fmtNum(Math.abs(r.repayDelta), home)}）` : ''}`);
     const detail = bd.textOf(m.id);
     if (detail) lines.push(`  ${detail}`);
   });
@@ -1845,7 +2087,6 @@ function renderSettle() {
       }
       <p class="muted small" style="margin:6px 0 0">${(t.members || []).length > 2 ? '以最少筆數清帳，' : ''}金額四捨五入到元，和匯出的 Excel 一致</p>
     </div>
-    ${renderGroupsCard(t)}
   </div>
   <div class="fab-bar no-print">
     <button class="btn secondary" id="btn-copy-settle2">複製文字</button>
@@ -1958,7 +2199,8 @@ async function buildXlsx(t) {
   const sumF = exps.reduce((a, e) => a + homeAmountOf(e, t), 0);
   totRow.getCell(6).value = { formula: `SUM(F2:F${lastData})`, result: sumF };
   const owedTotAll = memberTotals(t);
-  const owedTot = memberTotals(t, openExpenses(t), { settle: true });
+  const owedTot = settlementTotals(t);
+  const repayCols = hasRepayments(t);
   members.forEach((m, k) => {
     const c = firstShareCol + k;
     totRow.getCell(c).value = { formula: `SUM(${L(c)}2:${L(c)}${lastData})`, result: owedTotAll[m.id]?.owed || 0 };
@@ -1989,8 +2231,10 @@ async function buildXlsx(t) {
 
   // ---- 結算 ----
   const ss = wb.addWorksheet('結算', { views: [{ state: 'frozen', ySplit: 1 }] });
-  ss.addRow(['成員', '人數', '已付合計', '應分合計', '差額（正＝應收，負＝應付）', '轉帳明細', '明細合計']);
-  [16, 8, 14, 14, 26, 32, 12].forEach((w, i) => { ss.getColumn(i + 1).width = w; });
+  ss.addRow(repayCols
+    ? ['成員', '人數', '已付合計', '應分合計', '差額（正＝應收，負＝應付）', '轉帳明細', '明細合計', '還款調整']
+    : ['成員', '人數', '已付合計', '應分合計', '差額（正＝應收，負＝應付）', '轉帳明細', '明細合計']);
+  (repayCols ? [16, 8, 14, 14, 26, 32, 12, 14] : [16, 8, 14, 14, 26, 32, 12]).forEach((w, i) => { ss.getColumn(i + 1).width = w; });
   ss.getRow(1).eachCell(c => {
     c.font = { bold: true, color: { argb: 'FFFFFFFF' } };
     c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F766E' } };
@@ -2027,14 +2271,16 @@ async function buildXlsx(t) {
       fCell = detail;
       gCell = netXfer;
     }
+    const adj = repayCols ? Math.round(((mt.repayDelta || 0) + Number.EPSILON) * 100) / 100 : 0;
     const row = ss.addRow([
       m.name,
       memberHeadcount(m),
       { formula: paidF, result: mt.paid },
       { formula: owedF, result: mt.owed },
-      { formula: `C${r}-D${r}`, result: mt.paid - mt.owed },
+      { formula: repayCols ? `C${r}-D${r}+H${r}` : `C${r}-D${r}`, result: mt.paid - mt.owed + adj },
       fCell,
       gCell,
+      ...(repayCols ? [adj] : []),
     ]);
     [3, 4, 5].forEach(ci => { row.getCell(ci).numFmt = '#,##0.00;[Red]-#,##0.00'; });
     row.getCell(6).alignment = { wrapText: true, vertical: 'middle' };
@@ -2050,7 +2296,7 @@ async function buildXlsx(t) {
     { formula: `SUM(B2:B${lastM})`, result: members.reduce((a, m) => a + memberHeadcount(m), 0) },
     { formula: `SUM(C2:C${lastM})`, result: sp },
     { formula: `SUM(D2:D${lastM})`, result: so },
-    { formula: `C${tr}-D${tr}`, result: sp - so },
+    { formula: repayCols ? `SUM(E2:E${lastM})` : `C${tr}-D${tr}`, result: sp - so },
     '',
     { formula: `SUM(G2:G${lastM})`, result: gSum },
   ]);
@@ -2066,13 +2312,13 @@ async function buildXlsx(t) {
   const chk = ss.addRow(['檢查', { formula: `IF(ROUND(C${tr}-D${tr},2)=0,"✔ 已付總和＝應分總和","✘ 已付總和≠應分總和")`, result: okNow ? '✔ 已付總和＝應分總和' : '✘ 已付總和≠應分總和' }]);
   chk.getCell(1).font = { bold: true };
   chk.getCell(2).font = { bold: true, color: { argb: okNow ? 'FF047857' : 'FFDC2626' } };
-  ss.mergeCells(`B${chk.number}:G${chk.number}`);
+  ss.mergeCells(`B${chk.number}:${repayCols ? 'H' : 'G'}${chk.number}`);
   const eqParts = members.map((_, k) => `ROUND(E${k + 2},0)=G${k + 2}`);
   const eqF = `IF(AND(${eqParts.join(',')}),"✔ 各家轉帳明細加總＝差額","✘ 各家轉帳明細加總≠差額")`;
   const chk2 = ss.addRow(['檢查明細', { formula: eqF, result: bd.allMatch ? '✔ 各家轉帳明細加總＝差額' : '✘ 各家轉帳明細加總≠差額' }]);
   chk2.getCell(1).font = { bold: true };
   chk2.getCell(2).font = { bold: true, color: { argb: bd.allMatch ? 'FF047857' : 'FFDC2626' } };
-  ss.mergeCells(`B${chk2.number}:G${chk2.number}`);
+  ss.mergeCells(`B${chk2.number}:${repayCols ? 'H' : 'G'}${chk2.number}`);
   ss.addRow([]);
   const transfers = bd.transfers;
   const unit = home === 'TWD' ? 'NT$' : '';
@@ -2083,14 +2329,14 @@ async function buildXlsx(t) {
     const f = `IF(ROUND(E2,0)<0,A2&" 要轉 ${unit}"&FIXED(-ROUND(E2,0),0)&"${unitSuffix} 給 "&A3,IF(ROUND(E2,0)>0,A3&" 要轉 ${unit}"&FIXED(ROUND(E2,0),0)&"${unitSuffix} 給 "&A2,"已結清，不用轉帳"))`;
     const res = transfers.length ? sentenceFor(transfers[0]) : '已結清，不用轉帳';
     const row = ss.addRow(['結果', { formula: f, result: res }]);
-    ss.mergeCells(`B${row.number}:G${row.number}`);
+    ss.mergeCells(`B${row.number}:${repayCols ? 'H' : 'G'}${row.number}`);
   } else if (!transfers.length) {
     const row = ss.addRow(['結果', '已結清，不用轉帳']);
-    ss.mergeCells(`B${row.number}:G${row.number}`);
+    ss.mergeCells(`B${row.number}:${repayCols ? 'H' : 'G'}${row.number}`);
   } else {
     transfers.forEach((x, i) => {
       const row = ss.addRow([i === 0 ? '結果' : '', sentenceFor(x)]);
-      ss.mergeCells(`B${row.number}:G${row.number}`);
+      ss.mergeCells(`B${row.number}:${repayCols ? 'H' : 'G'}${row.number}`);
     });
   }
   for (let r = resultRowStart; r <= ss.rowCount; r++) {
@@ -2098,11 +2344,23 @@ async function buildXlsx(t) {
     ss.getRow(r).getCell(2).font = { bold: true, size: 14, color: { argb: 'FFB45309' } };
     ss.getRow(r).height = 24;
   }
+  if (repayCols) {
+    const rr = ss.addRow(['還款紀錄', '群組還款（轉給收款人）已列入「還款調整」：收款人應收減少，付款群組的欠款成員依欠款比例分攤。']);
+    rr.getCell(1).font = { bold: true };
+    rr.getCell(2).font = { color: { argb: 'FF1D4ED8' } };
+    ss.mergeCells(`B${rr.number}:H${rr.number}`);
+    repaymentsWithRecipient(t).forEach(({ group, pay }) => {
+      const ids = (group.memberIds || []);
+      const gname = String(group.name || '').trim() || ids.map(id => memberName(id)).join('＋');
+      const line = ss.addRow(['', `${pay.date || ''} ${gname} 轉給 ${memberName(pay.toMemberId)} ${Math.round(pay.amount).toLocaleString('en-US')}${pay.note ? ' · ' + pay.note : ''}`]);
+      ss.mergeCells(`B${line.number}:H${line.number}`);
+    });
+  }
   const noteRow = ss.addRow(['', members.length > 2
     ? '金額四捨五入到元；多於兩家時依 App 的最少轉帳演算法列出。轉帳明細列出每家要付給各應收家的金額，加總應等於差額。已結清列不列入結算；備註有「X 已付」的應分也不列入，付款人家已付合計會扣掉同額。'
     : '金額依 E2 差額四捨五入到元。轉帳明細加總應等於差額。已結清列不列入結算；備註有「X 已付」的應分也不列入，付款人家已付合計會扣掉同額。']);
   noteRow.getCell(2).font = { italic: true, color: { argb: 'FF5B7C78' } };
-  ss.mergeCells(`B${noteRow.number}:G${noteRow.number}`);
+  ss.mergeCells(`B${noteRow.number}:${repayCols ? 'H' : 'G'}${noteRow.number}`);
 
   const buf = await wb.xlsx.writeBuffer();
   return new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
@@ -2155,6 +2413,7 @@ function render() {
   if (state.view === 'home') app.innerHTML = renderHome();
   else if (state.view === 'created') app.innerHTML = renderCreated();
   else if (state.view === 'settle') app.innerHTML = renderSettle();
+  else if (state.view === 'groups') app.innerHTML = renderGroupsPage();
   else app.innerHTML = renderTrip();
   bind();
   updateSyncDot();
@@ -2220,6 +2479,11 @@ function bind() {
     $('#btn-copy-settle2')?.addEventListener('click', copy);
     $('#btn-export-xlsx')?.addEventListener('click', exportXlsx);
     loadExcelJS().catch(() => {});
+    return;
+  }
+
+  if (state.view === 'groups') {
+    $('#btn-back-groups')?.addEventListener('click', () => { state.view = 'trip'; render(); });
     bindGroups();
     return;
   }
@@ -2305,6 +2569,21 @@ function bind() {
       render();
     });
   });
+  $('#btn-groups')?.addEventListener('click', () => {
+    if (!(state.trip.members || []).length) { toast('請先按「編輯成員」新增成員'); return; }
+    state.view = 'groups';
+    render();
+    window.scrollTo(0, 0);
+  });
+  document.querySelectorAll('[data-repay-del]').forEach(b => b.addEventListener('click', () => {
+    const [gid, pid] = b.getAttribute('data-repay-del').split('|');
+    const g = tripGroups(state.trip).find(x => x.id === gid);
+    if (!g) return;
+    if (!confirm('確定刪除這筆還款？')) return;
+    g.extraPayments = (g.extraPayments || []).filter(x => x.id !== pid);
+    scheduleSave();
+    render();
+  }));
   $('#btn-settle')?.addEventListener('click', () => {
     if (!(state.trip.members || []).length) { toast('請先按「編輯成員」新增成員'); return; }
     if (!(state.trip.expenses || []).length) { toast('尚無支出可結算'); return; }
