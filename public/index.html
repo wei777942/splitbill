@@ -1860,7 +1860,7 @@ function renderGroupsCard(t) {
         </div>`).join('')}</div>` : ''}
       <div class="grp-form">
         <input type="text" inputmode="decimal" autocomplete="off" placeholder="繳付金額" aria-label="還款金額" data-group-pay-amt="${g.id}" value="${escapeHtml(draft.amount)}">
-        <input type="text" maxlength="120" placeholder="先轉帳／公費" aria-label="備註（選填）" data-group-pay-note="${g.id}" value="${escapeHtml(draft.note)}">
+        <input type="text" maxlength="120" placeholder="備註內容" aria-label="備註（選填）" data-group-pay-note="${g.id}" value="${escapeHtml(draft.note)}">
         <label class="grp-to"><span>付給誰</span><select data-group-pay-to="${g.id}" aria-label="付給誰">${choices.map(m => `<option value="${m.id}" ${m.id === chosen ? 'selected' : ''}>${escapeHtml(m.name)}</option>`).join('')}</select></label>
         <button type="button" class="grp-submit" data-group-pay-add="${g.id}">記一筆繳付</button>
       </div>
