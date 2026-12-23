@@ -203,6 +203,38 @@ async function persistRow(code, row) {
 }
 
 
+/** Optional fixed groups on a trip (圈選合算). Missing => [] so old trips stay compatible. */
+function normalizeGroups(groups) {
+  if (!Array.isArray(groups)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const g of groups) {
+    if (!g || typeof g !== 'object') continue;
+    let id = typeof g.id === 'string' && g.id ? g.id.slice(0, 40) : '';
+    if (!id || seen.has(id)) id = crypto.randomBytes(6).toString('hex');
+    seen.add(id);
+    const memberIds = [];
+    (Array.isArray(g.memberIds) ? g.memberIds : []).forEach((m) => {
+      if (typeof m === 'string' && m && !memberIds.includes(m)) memberIds.push(m);
+    });
+    const extraPayments = [];
+    (Array.isArray(g.extraPayments) ? g.extraPayments : []).forEach((x) => {
+      if (!x || typeof x !== 'object') return;
+      const amount = Number(x.amount);
+      if (!(amount > 0)) return;
+      extraPayments.push({
+        id: typeof x.id === 'string' && x.id ? x.id.slice(0, 40) : crypto.randomBytes(6).toString('hex'),
+        amount,
+        note: String(x.note || '').slice(0, 120),
+        date: typeof x.date === 'string' ? x.date.slice(0, 10) : '',
+        createdAt: Number(x.createdAt) || Date.now(),
+      });
+    });
+    out.push({ id, name: String(g.name || '').slice(0, 60), memberIds, extraPayments });
+  }
+  return out;
+}
+
 function normalizeSettledMembers(e) {
   const payer = e && e.payerId;
   const allow = new Set((e && e.shares || []).map((s) => s && s.memberId).filter((id) => id && id !== payer));
@@ -424,6 +456,7 @@ app.post('/api/trips', (req, res) => {
     rateManual: !!body.rateManual,
     members: Array.isArray(body.members) ? body.members : [],
     expenses: Array.isArray(body.expenses) ? body.expenses : [],
+    groups: normalizeGroups(body.groups),
     createdAt: now,
   };
   if (trip.homeCurrency === trip.localCurrency) {
@@ -483,6 +516,8 @@ app.put('/api/trips/:code', (req, res) => {
     rateManual: incoming.rateManual != null ? !!incoming.rateManual : !!existing?.rateManual,
     members: Array.isArray(incoming.members) ? incoming.members : (existing?.members || []),
     expenses,
+    // Older clients that don't send groups must not wipe saved groups
+    groups: normalizeGroups(incoming.groups !== undefined ? incoming.groups : existing?.groups),
     createdAt: existing?.createdAt || Date.now(),
   };
   const stamp = clientUpdated || Date.now();

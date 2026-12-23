@@ -399,6 +399,43 @@ input[readonly]:focus { border-color: var(--line); }
   .fab-bar, .topbar .icon-btn, .no-print { display: none !important; }
   body { background: #fff; padding: 0; }
 }
+
+/* 結算總表：圈選合算與固定群組 */
+.grp-card .grp { border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; margin-top: 10px; background: #fbfffe; }
+.grp-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.grp-title { min-width: 0; flex: 1 1 auto; }
+.grp-title .gn { font-weight: 800; font-size: 1rem; overflow-wrap: anywhere; }
+.grp-title .gm { color: var(--muted); font-size: 0.78rem; margin-top: 2px; overflow-wrap: anywhere; }
+.grp-btns { display: flex; gap: 6px; flex: 0 0 auto; }
+.grp-btns button, .grp-pay .del, .grp-actions button { white-space: nowrap; flex: 0 0 auto; }
+.grp-btns .del, .grp-pay .del { font-size: 0.78rem; padding: 4px 9px; border-radius: 9px; min-height: 32px; background: #fef2f2; color: var(--danger); font-weight: 600; white-space: nowrap; }
+.grp-btns .edit { font-size: 0.78rem; padding: 4px 9px; border-radius: 9px; min-height: 32px; background: #f0fdfa; color: var(--accent); font-weight: 600; white-space: nowrap; }
+.grp-stats { margin-top: 8px; }
+.grp-stat { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); }
+.grp-stat .k { color: var(--muted); font-size: 0.82rem; white-space: nowrap; }
+.grp-stat .v { font-weight: 800; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.grp-stat .v.pos { color: #047857; }
+.grp-stat .v.neg { color: #b91c1c; }
+.grp-sub { color: var(--muted); font-size: 0.74rem; text-align: right; margin-top: -4px; padding-bottom: 4px; font-variant-numeric: tabular-nums; }
+.grp-pays { margin-top: 6px; }
+.grp-pay { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 8px; align-items: center; padding: 4px 0; border-top: 1px dashed var(--line); font-size: 0.82rem; }
+.grp-pay .d { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.grp-pay .n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.grp-pay .a { font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.grp-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 6px; margin-top: 8px; }
+.grp-form input { min-width: 0; }
+.grp-form .grp-submit { grid-column: 1 / -1; justify-self: end; }
+.grp-submit, .grp-save { white-space: nowrap; min-height: 40px; padding: 8px 14px; border-radius: 12px; font-weight: 700; font-size: 0.88rem; background: var(--accent); color: #fff; }
+.grp-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.grp-chip { min-height: 40px; padding: 6px 14px; border-radius: 999px; background: #f0fdfa; color: var(--ink); border: 1.5px solid var(--line); font-weight: 600; white-space: nowrap; }
+.grp-chip.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+.grp-section-title { font-weight: 700; font-size: 0.9rem; margin-top: 12px; }
+.grp-edit { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.grp-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px; }
+.grp-actions .cancel { white-space: nowrap; min-height: 40px; padding: 8px 14px; border-radius: 12px; font-weight: 700; font-size: 0.88rem; background: #f0fdfa; color: var(--accent); }
+.grp-save-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; margin-top: 8px; align-items: center; }
+.grp-trial { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: center; margin-top: 8px; }
+.grp-trial label { color: var(--muted); font-size: 0.82rem; white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -1529,6 +1566,233 @@ function renderTrip() {
   </div>`;
 }
 
+/* ========== 圈選合算與固定群組（只在結算總表） ========== */
+const groupUi = { pick: [], trial: '', name: '', editId: null, editName: '', editMembers: [], payDraft: {} };
+
+function tripGroups(t) { return Array.isArray(t && t.groups) ? t.groups : []; }
+function liveMemberIds(t, ids) {
+  const alive = new Set((t.members || []).map(m => m.id));
+  return (ids || []).filter(id => alive.has(id));
+}
+function groupAutoName(t, ids) {
+  return liveMemberIds(t, ids).map(id => memberName(id)).join('＋') || '群組';
+}
+function groupDisplayName(t, g) {
+  const n = String(g.name || '').trim();
+  return n || groupAutoName(t, g.memberIds);
+}
+function parseAmountInput(v) {
+  const s = String(v ?? '').replace(/[,，\s]/g, '').replace(/[０-９．]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+  const n = Number(s);
+  return Number.isFinite(n) ? n : NaN;
+}
+/** Group sums from the same settlement totals as the 結算總表 (settled / 已付 excluded). */
+function groupSums(t, ids) {
+  const tot = memberTotals(t, openExpenses(t), { settle: true });
+  let paid = 0, owed = 0;
+  liveMemberIds(t, ids).forEach(id => {
+    const r = tot[id] || { paid: 0, owed: 0 };
+    paid += r.paid; owed += r.owed;
+  });
+  return { paid, owed, net: roundHalfAway(paid - owed) };
+}
+function groupExtraSum(g) {
+  return (g.extraPayments || []).reduce((s, x) => s + (Number(x.amount) || 0), 0);
+}
+function netLabel(net, home) {
+  if (net < 0) return { text: `應付 ${homeMoneyWhole(-net, home)}`, cls: 'neg' };
+  if (net > 0) return { text: `應收 ${homeMoneyWhole(net, home)}`, cls: 'pos' };
+  return { text: `已結清 ${homeMoneyWhole(0, home)}`, cls: '' };
+}
+function remainingLabel(net, extra, home) {
+  const p = roundHalfAway(extra);
+  if (net < 0) {
+    const r = -net - p;
+    if (r > 0) return { text: `還差 ${homeMoneyWhole(r, home)}`, cls: 'neg' };
+    if (r === 0) return { text: '已繳清', cls: 'pos' };
+    return { text: `多繳 ${homeMoneyWhole(-r, home)}`, cls: 'pos' };
+  }
+  if (p > 0) return { text: `應收回 ${homeMoneyWhole(net + p, home)}`, cls: 'pos' };
+  if (net > 0) return { text: `應收 ${homeMoneyWhole(net, home)}`, cls: 'pos' };
+  return { text: '已結清', cls: '' };
+}
+function groupStatsHtml(t, ids, extra, attrs = '') {
+  const home = t.homeCurrency;
+  const s = groupSums(t, ids);
+  const nl = netLabel(s.net, home);
+  const rl = remainingLabel(s.net, extra, home);
+  return `<div class="grp-stats" ${attrs}>
+    <div class="grp-stat"><span class="k">結算總額</span><span class="v ${nl.cls}" data-g="net">${escapeHtml(nl.text)}</span></div>
+    <div class="grp-sub">已付 ${fmtNum(s.paid, home)} · 應分 ${fmtNum(s.owed, home)}</div>
+    <div class="grp-stat"><span class="k">已額外繳付</span><span class="v" data-g="extra">${homeMoneyWhole(roundHalfAway(extra), home)}</span></div>
+    <div class="grp-stat"><span class="k">還差多少</span><span class="v ${rl.cls}" data-g="remain">${escapeHtml(rl.text)}</span></div>
+  </div>`;
+}
+function memberChipsHtml(t, selected, attr) {
+  return `<div class="grp-chips">${(t.members || []).map(m => `<button type="button" class="grp-chip ${selected.includes(m.id) ? 'on' : ''}" ${attr}="${m.id}" aria-pressed="${selected.includes(m.id)}">${escapeHtml(m.name)}</button>`).join('')}</div>`;
+}
+function renderGroupsCard(t) {
+  const home = t.homeCurrency;
+  const groups = tripGroups(t);
+  const fixed = groups.length ? `<div class="grp-section-title">固定群組</div>` + groups.map(g => {
+    const ids = liveMemberIds(t, g.memberIds);
+    const names = ids.map(id => memberName(id)).join('、') || '（成員已移除）';
+    const editing = groupUi.editId === g.id;
+    const pays = (g.extraPayments || []).slice().sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+    const draft = groupUi.payDraft[g.id] || { amount: '', note: '' };
+    return `<div class="grp" data-group="${g.id}">
+      <div class="grp-head">
+        <div class="grp-title"><div class="gn">${escapeHtml(groupDisplayName(t, g))}</div><div class="gm">${escapeHtml(names)}</div></div>
+        <div class="grp-btns">
+          <button type="button" class="edit" data-group-edit="${g.id}">編輯</button>
+          <button type="button" class="del" data-group-del="${g.id}">刪除</button>
+        </div>
+      </div>
+      ${editing ? `<div class="grp-edit">
+        <input type="text" data-group-edit-name="${g.id}" maxlength="60" placeholder="群組名稱，留空自動用成員名" value="${escapeHtml(groupUi.editName)}">
+        ${memberChipsHtml(t, groupUi.editMembers, 'data-group-edit-member')}
+        <div class="grp-actions"><button type="button" class="cancel" data-group-edit-cancel>取消</button><button type="button" class="grp-save" data-group-edit-save="${g.id}">儲存</button></div>
+      </div>` : ''}
+      ${groupStatsHtml(t, ids, groupExtraSum(g))}
+      ${pays.length ? `<div class="grp-pays">${pays.map(x => `<div class="grp-pay">
+          <span class="d">${escapeHtml(String(x.date || '').slice(5).replace('-', '/'))}</span>
+          <span class="n">${escapeHtml(x.note || '額外繳付')}</span>
+          <span class="a">${homeMoneyWhole(roundHalfAway(x.amount), home)}</span>
+          <button type="button" class="del" data-group-pay-del="${g.id}|${x.id}">刪除</button>
+        </div>`).join('')}</div>` : ''}
+      <div class="grp-form">
+        <input type="text" inputmode="decimal" autocomplete="off" placeholder="繳付金額" aria-label="額外繳付金額" data-group-pay-amt="${g.id}" value="${escapeHtml(draft.amount)}">
+        <input type="text" maxlength="120" placeholder="先轉帳／公費" aria-label="備註（選填）" data-group-pay-note="${g.id}" value="${escapeHtml(draft.note)}">
+        <button type="button" class="grp-submit" data-group-pay-add="${g.id}">記一筆繳付</button>
+      </div>
+    </div>`;
+  }).join('') : '';
+
+  const pick = liveMemberIds(t, groupUi.pick);
+  const trial = parseAmountInput(groupUi.trial);
+  const trialVal = groupUi.trial !== '' && trial > 0 ? trial : 0;
+  const picker = `<div class="grp-section-title">圈選多人合算</div>
+    <p class="muted small" style="margin:2px 0 0">點選成員，立即看合併後的結算</p>
+    ${memberChipsHtml(t, pick, 'data-group-pick')}
+    ${pick.length ? `<div class="grp" id="group-pick-result">
+      <div class="grp-title"><div class="gn">${escapeHtml(groupAutoName(t, pick))}</div></div>
+      ${groupStatsHtml(t, pick, trialVal, 'id="group-pick-stats"')}
+      <div class="grp-trial"><label for="group-trial">已額外繳付</label><input type="text" id="group-trial" inputmode="decimal" autocomplete="off" placeholder="試算用，選填" value="${escapeHtml(groupUi.trial)}"></div>
+      <div class="grp-save-row">
+        <input type="text" id="group-name" maxlength="60" placeholder="群組名稱，留空自動用成員名" value="${escapeHtml(groupUi.name)}">
+        <button type="button" class="grp-save" id="btn-group-save">存成固定群組</button>
+      </div>
+    </div>` : ''}`;
+
+  return `<div class="card grp-card" id="groups-card">
+    <h2 style="margin-top:0">圈選合算與固定群組</h2>
+    ${fixed}
+    ${picker}
+  </div>`;
+}
+function ensureGroups(t) { if (!Array.isArray(t.groups)) t.groups = []; return t.groups; }
+function bindGroups() {
+  // Always read state.trip at event time: a save response replaces the trip object.
+  if (!state.trip || !document.getElementById('groups-card')) return;
+  document.querySelectorAll('[data-group-pick]').forEach(b => b.addEventListener('click', () => {
+    const id = b.getAttribute('data-group-pick');
+    groupUi.pick = groupUi.pick.includes(id) ? groupUi.pick.filter(x => x !== id) : [...groupUi.pick, id];
+    render();
+  }));
+  const trial = document.getElementById('group-trial');
+  trial?.addEventListener('input', () => {
+    groupUi.trial = trial.value;
+    const pick = liveMemberIds(state.trip, groupUi.pick);
+    const v = parseAmountInput(trial.value);
+    const box = document.getElementById('group-pick-stats');
+    if (box) box.outerHTML = groupStatsHtml(state.trip, pick, v > 0 ? v : 0, 'id="group-pick-stats"');
+  });
+  const nameInp = document.getElementById('group-name');
+  nameInp?.addEventListener('input', () => { groupUi.name = nameInp.value; });
+  document.getElementById('btn-group-save')?.addEventListener('click', () => {
+    const pick = liveMemberIds(state.trip, groupUi.pick);
+    if (!pick.length) { toast('請先圈選成員'); return; }
+    const v = parseAmountInput(groupUi.trial);
+    const now = Date.now();
+    const extraPayments = (groupUi.trial !== '' && v > 0)
+      ? [{ id: uid(), amount: v, note: '', date: todayTaipei(), createdAt: now }] : [];
+    ensureGroups(state.trip).push({ id: uid(), name: String(groupUi.name || '').trim(), memberIds: pick.slice(), extraPayments });
+    groupUi.pick = []; groupUi.trial = ''; groupUi.name = '';
+    scheduleSave();
+    render();
+    toast('已存成固定群組');
+  });
+  document.querySelectorAll('[data-group-del]').forEach(b => b.addEventListener('click', () => {
+    const id = b.getAttribute('data-group-del');
+    const g = tripGroups(state.trip).find(x => x.id === id);
+    if (!g) return;
+    if (!confirm(`確定刪除群組「${groupDisplayName(state.trip, g)}」？`)) return;
+    state.trip.groups = tripGroups(state.trip).filter(x => x.id !== id);
+    if (groupUi.editId === id) groupUi.editId = null;
+    scheduleSave();
+    render();
+  }));
+  document.querySelectorAll('[data-group-edit]').forEach(b => b.addEventListener('click', () => {
+    const id = b.getAttribute('data-group-edit');
+    const g = tripGroups(state.trip).find(x => x.id === id);
+    if (!g) return;
+    if (groupUi.editId === id) { groupUi.editId = null; render(); return; }
+    groupUi.editId = id;
+    groupUi.editName = String(g.name || '');
+    groupUi.editMembers = liveMemberIds(state.trip, g.memberIds);
+    render();
+  }));
+  document.querySelector('[data-group-edit-name]')?.addEventListener('input', (ev) => { groupUi.editName = ev.target.value; });
+  document.querySelectorAll('[data-group-edit-member]').forEach(b => b.addEventListener('click', () => {
+    const id = b.getAttribute('data-group-edit-member');
+    groupUi.editMembers = groupUi.editMembers.includes(id) ? groupUi.editMembers.filter(x => x !== id) : [...groupUi.editMembers, id];
+    render();
+  }));
+  document.querySelector('[data-group-edit-cancel]')?.addEventListener('click', () => { groupUi.editId = null; render(); });
+  document.querySelector('[data-group-edit-save]')?.addEventListener('click', (ev) => {
+    const id = ev.currentTarget.getAttribute('data-group-edit-save');
+    const g = tripGroups(state.trip).find(x => x.id === id);
+    if (!g) return;
+    const ids = liveMemberIds(state.trip, groupUi.editMembers);
+    if (!ids.length) { toast('群組至少要有一位成員'); return; }
+    g.name = String(groupUi.editName || '').trim();
+    g.memberIds = ids;
+    groupUi.editId = null;
+    scheduleSave();
+    render();
+  });
+  document.querySelectorAll('[data-group-pay-amt]').forEach(inp => inp.addEventListener('input', () => {
+    const id = inp.getAttribute('data-group-pay-amt');
+    groupUi.payDraft[id] = { ...(groupUi.payDraft[id] || { amount: '', note: '' }), amount: inp.value };
+  }));
+  document.querySelectorAll('[data-group-pay-note]').forEach(inp => inp.addEventListener('input', () => {
+    const id = inp.getAttribute('data-group-pay-note');
+    groupUi.payDraft[id] = { ...(groupUi.payDraft[id] || { amount: '', note: '' }), note: inp.value };
+  }));
+  document.querySelectorAll('[data-group-pay-add]').forEach(b => b.addEventListener('click', () => {
+    const id = b.getAttribute('data-group-pay-add');
+    const g = tripGroups(state.trip).find(x => x.id === id);
+    if (!g) return;
+    const amtEl = document.querySelector(`[data-group-pay-amt="${id}"]`);
+    const noteEl = document.querySelector(`[data-group-pay-note="${id}"]`);
+    const v = parseAmountInput(amtEl ? amtEl.value : '');
+    if (!(v > 0)) { toast('請輸入繳付金額'); return; }
+    if (!Array.isArray(g.extraPayments)) g.extraPayments = [];
+    g.extraPayments.push({ id: uid(), amount: v, note: String(noteEl ? noteEl.value : '').trim(), date: todayTaipei(), createdAt: Date.now() });
+    delete groupUi.payDraft[id];
+    scheduleSave();
+    render();
+  }));
+  document.querySelectorAll('[data-group-pay-del]').forEach(b => b.addEventListener('click', () => {
+    const [gid, pid] = b.getAttribute('data-group-pay-del').split('|');
+    const g = tripGroups(state.trip).find(x => x.id === gid);
+    if (!g) return;
+    g.extraPayments = (g.extraPayments || []).filter(x => x.id !== pid);
+    scheduleSave();
+    render();
+  }));
+}
+
 function renderSettle() {
   const t = state.trip;
   const home = t.homeCurrency;
@@ -1581,6 +1845,7 @@ function renderSettle() {
       }
       <p class="muted small" style="margin:6px 0 0">${(t.members || []).length > 2 ? '以最少筆數清帳，' : ''}金額四捨五入到元，和匯出的 Excel 一致</p>
     </div>
+    ${renderGroupsCard(t)}
   </div>
   <div class="fab-bar no-print">
     <button class="btn secondary" id="btn-copy-settle2">複製文字</button>
@@ -1955,6 +2220,7 @@ function bind() {
     $('#btn-copy-settle2')?.addEventListener('click', copy);
     $('#btn-export-xlsx')?.addEventListener('click', exportXlsx);
     loadExcelJS().catch(() => {});
+    bindGroups();
     return;
   }
 
