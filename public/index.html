@@ -1511,7 +1511,7 @@ function renderSummaryTable(t, opts = {}) {
       <td>${fmtNum(r.owed, home)}</td>
       <td class="${cls}"><span class="tag">${tag}</span>${fmtNum(Math.abs(r.balance), home)}</td>
     </tr>`;
-    const adjLine = adj ? `<tr class="xfer-line"><td colspan="4"><div class="repay-adj">還款調整 ${adj > 0 ? '+' : '−'}${fmtNum(Math.abs(adj), home)}（消費差額 ${fmtNum(r.baseBalance, home)}）</div></td></tr>` : '';
+    const adjLine = adj ? `<tr class="xfer-line"><td colspan="4"><div class="repay-adj">還款調整 ${adj > 0 ? '+' : '−'}${fmtNum(Math.abs(adj), home)}</div></td></tr>` : '';
     const sub = detail ? `<tr class="xfer-line"><td colspan="4"><div class="xfer-detail ${cls}">${escapeHtml(detail)}</div></td></tr>` : '';
     return main + adjLine + sub;
   }).join('');
