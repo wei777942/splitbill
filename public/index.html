@@ -1186,7 +1186,7 @@ function repaymentDate(x) {
 /**
  * Repayment adjustments on top of the expense settlement:
  * recipient: -amount (already received). Paying group members other than the recipient:
- * +amount split by their unpaid debt (base balance < 0); if nobody owes, split evenly.
+ * +amount split evenly among all of them.
  */
 function repaymentDelta(trip, base) {
   const delta = {};
@@ -1198,13 +1198,7 @@ function repaymentDelta(trip, base) {
     const members = (group.memberIds || []).filter(id => alive.has(id) && id !== to);
     if (!members.length) return;
     delta[to] -= amount;
-    const debtors = members.filter(id => ((base[id] || {}).balance || 0) < -0.005);
-    if (debtors.length) {
-      const sumW = debtors.reduce((a, id) => a - base[id].balance, 0);
-      debtors.forEach(id => { delta[id] += amount * (-base[id].balance) / sumW; });
-    } else {
-      members.forEach(id => { delta[id] += amount / members.length; });
-    }
+    members.forEach(id => { delta[id] += amount / members.length; });
   });
   return delta;
 }
@@ -1497,8 +1491,8 @@ function renderCreated() {
 
 function renderSummaryTable(t, opts = {}) {
   const home = t.homeCurrency;
-  const final = !!opts.breakdown;
-  const tot = final ? settlementTotals(t) : memberTotals(t, openExpenses(t), { settle: true });
+  // Always include repayment adjustments (home 各家應付 and 結算總表); transfer breakdown stays settle-only.
+  const tot = settlementTotals(t);
   const bd = opts.breakdown ? settleBreakdown(t) : null;
   let sp = 0, so = 0;
   let anyAdj = false;
@@ -1509,7 +1503,7 @@ function renderSummaryTable(t, opts = {}) {
     const cls = b > 0.005 ? 'pos' : b < -0.005 ? 'neg' : '';
     const tag = b > 0.005 ? '應收' : b < -0.005 ? '應付' : '結清';
     const detail = bd ? bd.textOf(m.id) : '';
-    const adj = final && Math.abs(r.repayDelta || 0) > 0.005 ? r.repayDelta : 0;
+    const adj = Math.abs(r.repayDelta || 0) > 0.005 ? r.repayDelta : 0;
     if (adj) anyAdj = true;
     const main = `<tr>
       <td class="nm">${escapeHtml(m.name)}<span class="hc">${memberHeadcount(m)}人</span></td>
@@ -2345,7 +2339,7 @@ async function buildXlsx(t) {
     ss.getRow(r).height = 24;
   }
   if (repayCols) {
-    const rr = ss.addRow(['還款紀錄', '群組還款（轉給收款人）已列入「還款調整」：收款人應收減少，付款群組的欠款成員依欠款比例分攤。']);
+    const rr = ss.addRow(['還款紀錄', '群組還款（轉給收款人）已列入「還款調整」：收款人應收減少，由付款群組內（收款人以外）的成員平均分攤。']);
     rr.getCell(1).font = { bold: true };
     rr.getCell(2).font = { color: { argb: 'FF1D4ED8' } };
     ss.mergeCells(`B${rr.number}:H${rr.number}`);
